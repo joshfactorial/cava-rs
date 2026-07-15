@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/cava-core", "crates/cava-io", "crates/cava-cli"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/joshfactorial/cava-rs"
+authors = ["Joshua Allen and cava-rs contributors"]
+
+[workspace.dependencies]
+cava-core = { path = "crates/cava-core" }
+cava-io = { path = "crates/cava-io" }
+
+[profile.release]
+lto = true
+strip = true

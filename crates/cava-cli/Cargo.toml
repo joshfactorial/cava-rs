@@ -1,0 +1,16 @@
+[package]
+name = "cava-cli"
+description = "Command-line variant annotator (cava-rs)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "cava-rs"
+path = "src/main.rs"
+
+[dependencies]
+cava-core = { workspace = true }
+cava-io = { workspace = true }

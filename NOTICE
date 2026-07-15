@@ -1,0 +1,23 @@
+cava-rs
+Copyright (c) 2026 Joshua Allen and cava-rs contributors
+
+This product is a clean-room Rust reimplementation derived from the public
+CAVA project, licensed under the MIT License:
+
+    CAVA — https://github.com/sicotteh/CAVA (baseline for this port)
+    Original CAVA — https://github.com/RahmanTeam/CAVA
+    Copyright (c) 2013-2017 Marton Munz, Elise Ruark, Nazneen Rahman,
+    Gerton Lunter
+
+If you use cava-rs or CAVA in published work, please cite the original CAVA
+paper:
+
+    Marton Munz, Elise Ruark, Anthony Renwick, Emma Ramsay, Matthew Clarke,
+    Shazia Mahamdallie, Victoria Cloke, Sheila Seal, Ann Strydom,
+    Gerton Lunter, Nazneen Rahman. "CSN and CAVA: variant annotation tools
+    for rapid, robust next-generation sequencing analysis in the clinical
+    setting." Genome Medicine 7:76 (2015).
+    doi:10.1186/s13073-015-0195-6
+
+cava-rs is derived exclusively from the public CAVA sources listed above; see
+PROVENANCE.md.

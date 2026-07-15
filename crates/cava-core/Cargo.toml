@@ -1,0 +1,10 @@
+[package]
+name = "cava-core"
+description = "Core CSN coordinate and annotation logic for cava-rs (pure, no I/O)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]

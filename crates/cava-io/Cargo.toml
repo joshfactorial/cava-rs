@@ -1,0 +1,11 @@
+[package]
+name = "cava-io"
+description = "File I/O (FASTA/BGZF/tabix/VCF) for cava-rs. Pure-Rust via noodles (added in P4)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+cava-core = { workspace = true }

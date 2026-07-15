@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: fmt / clippy / test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: rustfmt
+        run: cargo fmt --all --check
+      - name: clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: test
+        run: cargo test --all --all-features
+
+  musl:
+    name: static musl build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      - name: build
+        run: cargo build --release --target x86_64-unknown-linux-musl -p cava-cli
+      - name: verify statically linked
+        run: |
+          bin=target/x86_64-unknown-linux-musl/release/cava-rs
+          ldd "$bin" 2>&1 | grep -qiE 'statically linked|not a dynamic executable' \
+            && echo "OK: static" || (echo "ERROR: not static" && exit 1)
+          "$bin" --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cava-rs-x86_64-unknown-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/cava-rs
+          if-no-files-found: error
