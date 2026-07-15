@@ -51,3 +51,28 @@ jobs:
           name: cava-rs-x86_64-unknown-linux-musl
           path: target/x86_64-unknown-linux-musl/release/cava-rs
           if-no-files-found: error
+
+  differential:
+    name: differential harness (P1)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Exercise the harness pipeline end to end without any external oracle:
+      # the built-in stub subject and fake oracle agree by construction, so a
+      # mismatch here means the generate → compare → report plumbing broke.
+      - name: harness self-test (in-process)
+        run: cargo run -p cava-diff -- run --subject stub --oracle fake --count 5000
+      # Also drive the subprocess TSV protocol via the Python self-test adapter,
+      # proving the oracle-adapter path works (python3 is preinstalled).
+      - name: harness self-test (subprocess adapter)
+        env:
+          CAVA_SICOTTEH_ADAPTER: "python3 oracles/selftest_adapter.py"
+        run: cargo run -p cava-diff -- run --subject stub --oracle sicotteh --count 5000
+      # TODO(P1): once the real oracle adapters are wired and the P2 subject
+      # lands, replace the self-tests above with the real parity gate, e.g.:
+      #   env:
+      #     CAVA_SICOTTEH_ADAPTER: "python3 oracles/sicotteh_adapter.py"
+      #     CAVA_RAHMAN_ADAPTER:   "python3 oracles/rahman_adapter.py"
+      #   run: cargo run -p cava-diff -- run --oracle both --count 50000
