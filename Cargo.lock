@@ -15,6 +15,13 @@ name = "cava-core"
 version = "0.0.0"
 
 [[package]]
+name = "cava-diff"
+version = "0.0.0"
+dependencies = [
+ "cava-core",
+]
+
+[[package]]
 name = "cava-io"
 version = "0.0.0"
 dependencies = [

@@ -1,0 +1,20 @@
+[package]
+name = "cava-diff"
+description = "Differential test harness: diffs cava-rs against the public CAVA oracles (P1)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[lib]
+name = "cava_diff"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cava-diff"
+path = "src/main.rs"
+
+[dependencies]
+cava-core = { workspace = true }

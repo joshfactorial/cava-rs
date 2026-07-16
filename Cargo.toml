@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/cava-core", "crates/cava-io", "crates/cava-cli"]
+members = ["crates/cava-core", "crates/cava-io", "crates/cava-cli", "crates/cava-diff"]
 
 [workspace.package]
 version = "0.0.0"

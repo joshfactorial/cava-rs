@@ -1,0 +1,11 @@
+{
+  "seed": 0,
+  "count": 5000,
+  "subject": "core",
+  "oracle_arg": "both",
+  "oracles": [
+    { "label": "sicotteh", "status": "compared", "total": 5000, "matched": 0, "mismatched": 0, "pending": 5000 },
+    { "label": "rahman", "status": "compared", "total": 5000, "matched": 0, "mismatched": 0, "pending": 5000 }
+  ],
+  "drift": { "primary": "sicotteh", "secondary": "rahman", "total": 5000, "agreed": 2801, "diverged": 2199 }
+}
