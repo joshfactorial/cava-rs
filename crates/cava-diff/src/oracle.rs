@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn fake_oracle_covers_all_cases() {
-        let cases = crate::case::generate(3, 250);
+        let cases = crate::case::generate(3, 250, &crate::case::test_corpus());
         let out = FakeOracle.annotate_batch(&cases).unwrap();
         assert_eq!(out.len(), cases.len());
         for c in &cases {

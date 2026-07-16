@@ -7,47 +7,52 @@ so that no oracle source lives in this repo (clean-room boundary — see
 
 ## Files
 
-- `adapter_template.py` — copy this to build a real adapter; fill in the one
-  `annotate()` TODO that bridges to the target CAVA.
-- `selftest_adapter.py` — **not a real oracle.** Implements the harness's
-  arbitrary `reference_stub` so the subprocess protocol can be exercised in CI
-  without any external repo. Do not treat its output as CAVA behavior.
+- `sicotteh_adapter.py` — primary oracle (sicotteh/CAVA, **Python 3**). Bridges
+  to `cava.utils.csn.transformToCSNCoordinate` (3-tuple `(x,y,nout)`).
+- `rahman_adapter.py` — secondary/drift oracle (RahmanTeam/CAVA, **Python 2**).
+  Bridges to `cava_.csn.transformToCSNCoordinate` (2-tuple `(x,y)`).
+- `selftest_adapter.py` — **not a real oracle.** Mirrors the harness's arbitrary
+  `reference_stub` so the subprocess protocol can be exercised in CI without any
+  external repo.
+- `adapter_template.py` — starting point for a new adapter.
 
-Real adapters (e.g. `sicotteh_adapter.py`, `rahman_adapter.py`) are yours to add
-and are intentionally not committed until they exist.
+The adapters import only Python stdlib (no pysam/numpy), so they need only a
+checkout of the target CAVA on `sys.path` (set via `CAVA_SICOTTEH_REPO` /
+`CAVA_RAHMAN_REPO`).
 
 ## TSV line protocol
 
 One request per line on **stdin**:
 
 ```
-id <TAB> strand <TAB> exons <TAB> cds <TAB> pos
+id <TAB> pos <TAB> <transcript line>
 ```
 
-- `strand` — `+` or `-`
-- `exons` — comma-separated half-open 0-based `start:end` pairs, ascending
-- `cds` — half-open 0-based `start:end`
-- `pos` — integer 0-based genomic position to annotate
+- `pos` — 1-based genomic position to annotate
+- `transcript line` — a CAVA transcript DB line; it contains its own tabs, so an
+  adapter recovers it by rejoining columns `2..`
 
-One response per line on **stdout**:
+One response per line on **stdout**: `id <TAB> csn` (empty `csn` = no annotation).
 
-```
-id <TAB> csn
-```
-
-- `csn` — the CSN string the oracle produced; **empty** means "no annotation"
-  (e.g. a position the oracle treats as outside the transcript).
-
-Emit exactly one response per request. Order is irrelevant (the harness matches
-on `id`). Read until EOF; keep the process alive for the whole batch.
-
-## Wiring an adapter
+## Running
 
 ```sh
+# primary only
+CAVA_SICOTTEH_REPO=~/code/sicotteh-cava \
 CAVA_SICOTTEH_ADAPTER="python3 oracles/sicotteh_adapter.py" \
-CAVA_RAHMAN_ADAPTER="python3 oracles/rahman_adapter.py" \
-    cargo run -p cava-diff -- run --oracle both --count 20000
+    cargo run -p cava-diff -- run --oracle sicotteh
+
+# both, for the sicotteh-vs-Rahman drift baseline (Rahman needs a Python 2 env)
+CAVA_SICOTTEH_REPO=~/code/sicotteh-cava \
+CAVA_SICOTTEH_ADAPTER="python3 oracles/sicotteh_adapter.py" \
+CAVA_RAHMAN_REPO=~/code/rahman-cava \
+CAVA_RAHMAN_ADAPTER="/path/to/py2/bin/python oracles/rahman_adapter.py" \
+    cargo run -p cava-diff -- run --oracle both \
+      --emit crates/cava-diff/baseline/parity-baseline.json \
+      --emit-drift crates/cava-diff/baseline/drift-sicotteh-vs-rahman.tsv
 ```
 
-The command string is split on whitespace, so plain `interpreter script args`
-forms work; avoid arguments that themselves contain spaces.
+The adapter command string is split on whitespace, so `interpreter script`
+forms (including `conda run -n env python script`) work; avoid arguments that
+themselves contain spaces. To regenerate the committed baseline, use
+`scripts/regen-baseline.sh`.

@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn stub_vs_fake_is_all_matches() {
-        let cases = crate::case::generate(10, 500);
+        let cases = crate::case::generate(10, 500, &crate::case::test_corpus());
         let oracle = FakeOracle.annotate_batch(&cases).unwrap();
         let report = ParityReport::build(&StubSubject, "fake", &cases, &oracle);
         assert_eq!(report.matched, cases.len());
@@ -226,7 +226,7 @@ mod tests {
                 }
             }
         }
-        let cases = crate::case::generate(11, 100);
+        let cases = crate::case::generate(11, 100, &crate::case::test_corpus());
         let oracle = FakeOracle.annotate_batch(&cases).unwrap();
         let report = ParityReport::build(&WrongOnId0, "fake", &cases, &oracle);
         assert_eq!(report.mismatched, 1);
@@ -236,7 +236,7 @@ mod tests {
 
     #[test]
     fn pending_subject_never_fails() {
-        let cases = crate::case::generate(12, 50);
+        let cases = crate::case::generate(12, 50, &crate::case::test_corpus());
         let oracle = FakeOracle.annotate_batch(&cases).unwrap();
         let report = ParityReport::build(&crate::subject::CoreSubject, "fake", &cases, &oracle);
         assert_eq!(report.pending, cases.len());

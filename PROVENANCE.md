@@ -9,10 +9,12 @@ Python reference on every layer.
 ## Baseline
 
 - **Primary source / port baseline:** [`sicotteh/CAVA`](https://github.com/sicotteh/CAVA)
-  at commit `c585af4a52150e0e5974fe8422b40c598963513d` (v2.0.0 line).
+  at commit `c585af4a52150e0e5974fe8422b40c598963513d` (the `v2.0.14` line —
+  `master`, one commit past the `v2.0.14` tag, 2025-12-17; note the repo's tag
+  numbering is non-monotonic, so `v2.11` is an *older* 2023 tag, not the latest).
 - **Secondary differential oracle:** [`RahmanTeam/CAVA`](https://github.com/RahmanTeam/CAVA)
-  (original, last updated 2018) — used only to document behavioral drift over
-  time, never as a source of ported code.
+  at `v1.2.3` (commit `113fbc2`, 2017) — used only to document behavioral drift
+  over time, never as a source of ported code.
 
 Both are MIT-licensed; see `NOTICE` for attribution and citation.
 

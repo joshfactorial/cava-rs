@@ -1,202 +1,227 @@
-//! Differential test cases: a transcript model plus a genomic position to
-//! annotate. Cases are the shared unit exchanged with every oracle and with the
-//! subject-under-test.
+//! Differential test cases: a real CAVA transcript (as its DB line) plus a
+//! genomic position to annotate.
 //!
-//! Serialization uses a dependency-free tab-separated line protocol (one case
-//! per line) so an oracle adapter can be written in any language. See
-//! `docs/HARNESS.md` and `oracles/adapter_template.py`.
+//! The corpus is built from **real** transcript lines (public sicotteh/CAVA
+//! `cava_db`, RefSeq/GRCh38) rather than fabricated transcripts, so the oracles
+//! annotate genuine transcript geometry. The harness treats each transcript
+//! line as opaque except for parsing exon/CDS bounds to place swept positions;
+//! the full line is passed through to the oracle adapters verbatim.
+//!
+//! Positions are **1-based genomic** (CAVA's convention). The TSV line protocol
+//! is `id <TAB> pos <TAB> <transcript line>` — the transcript line keeps its own
+//! tabs, and an adapter rejoins columns 2.. to recover it. See `docs/HARNESS.md`.
 
 use crate::prng::SplitMix64;
-use cava_core::{Interval, Strand};
 
-/// A minimal transcript: exons in ascending genomic order plus the coding
-/// region bounds. Coordinates are 0-based half-open, matching `cava_core`.
+/// Parsed geometry of a transcript, used only to place swept positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TranscriptModel {
-    pub strand: Strand,
-    /// Exons, ascending and non-overlapping.
-    pub exons: Vec<Interval>,
-    /// Coding region genomic bounds `[start, end)`.
-    pub cds: Interval,
+pub struct Features {
+    pub strand: i64,
+    /// Transcript start, 0-based (lowest genomic coordinate).
+    pub tstart: i64,
+    /// Transcript end, 1-based (highest genomic coordinate).
+    pub tend: i64,
+    /// Coding start, 1-based genomic.
+    pub cds_start_g: i64,
+    /// Coding end, 1-based genomic.
+    pub cds_end_g: i64,
+    /// Exons as `(start0based, end1based)`, in DB order.
+    pub exons: Vec<(i64, i64)>,
 }
 
-impl TranscriptModel {
-    /// Genomic span from the first exon start to the last exon end.
-    pub fn span(&self) -> Interval {
-        let start = self.exons.first().map(|e| e.start).unwrap_or(0);
-        let end = self.exons.last().map(|e| e.end).unwrap_or(0);
-        Interval::new(start, end)
+/// Parse the geometry columns from a CAVA transcript DB line.
+pub fn parse_features(line: &str) -> Option<Features> {
+    let cols: Vec<&str> = line.split('\t').collect();
+    if cols.len() < 13 {
+        return None;
     }
+    let strand = cols[5].parse().ok()?;
+    let tstart = cols[6].parse().ok()?;
+    let tend = cols[7].parse().ok()?;
+    let cds_start_g = cols[9].parse().ok()?;
+    let cds_end_g = cols[10].parse().ok()?;
+    let mut exons = Vec::new();
+    let mut i = 11;
+    while i + 1 < cols.len() {
+        exons.push((cols[i].parse().ok()?, cols[i + 1].parse().ok()?));
+        i += 2;
+    }
+    if exons.is_empty() {
+        return None;
+    }
+    Some(Features {
+        strand,
+        tstart,
+        tend,
+        cds_start_g,
+        cds_end_g,
+        exons,
+    })
 }
 
-/// One differential case: transform `pos` against `transcript` and compare.
+/// One differential case: annotate `pos` (1-based genomic) against the
+/// transcript described by `transcript_line`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoordCase {
     pub id: u64,
-    pub transcript: TranscriptModel,
+    pub transcript_line: String,
     pub pos: i64,
 }
 
 impl CoordCase {
     /// Header describing the TSV column layout.
-    pub const TSV_HEADER: &'static str = "id\tstrand\texons\tcds\tpos";
+    pub const TSV_HEADER: &'static str = "id\tpos\ttranscript_line";
 
-    /// Serialize to one tab-separated line: `id  strand  exons  cds  pos`,
-    /// where `exons` is a comma list of `start:end` and `cds` is `start:end`.
+    /// Serialize to `id <TAB> pos <TAB> <transcript line>`. The transcript line
+    /// contains its own tabs; adapters rejoin columns 2.. to recover it.
     pub fn to_tsv(&self) -> String {
-        let strand = match self.transcript.strand {
-            Strand::Plus => "+",
-            Strand::Minus => "-",
-        };
-        let exons = self
-            .transcript
-            .exons
-            .iter()
-            .map(|e| format!("{}:{}", e.start, e.end))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "{}\t{}\t{}\t{}:{}\t{}",
-            self.id, strand, exons, self.transcript.cds.start, self.transcript.cds.end, self.pos
-        )
+        format!("{}\t{}\t{}", self.id, self.pos, self.transcript_line)
     }
 }
 
-/// Deterministically generate `count` cases from `seed`.
+/// Deterministically generate `count` cases from `seed` over the given
+/// transcripts. Each case picks a transcript and a swept position across every
+/// region class an oracle must handle — coding interior, intron, exon/intron
+/// boundary, coding start/end, the UTRs, and just/far outside the transcript.
 ///
-/// The sweep deliberately spreads positions across every region class an oracle
-/// must handle — inside exons, inside introns, in the UTRs, on exon/intron
-/// boundaries, and outside the transcript span — so parity is exercised at the
-/// edges, not just the easy interior.
-pub fn generate(seed: u64, count: usize) -> Vec<CoordCase> {
+/// Transcripts without parseable geometry are skipped. Returns an empty vec if
+/// none parse.
+pub fn generate(seed: u64, count: usize, transcripts: &[String]) -> Vec<CoordCase> {
+    let parsed: Vec<(&String, Features)> = transcripts
+        .iter()
+        .filter_map(|l| parse_features(l).map(|f| (l, f)))
+        .collect();
+    if parsed.is_empty() {
+        return Vec::new();
+    }
+
     let mut rng = SplitMix64::new(seed);
     (0..count)
         .map(|i| {
-            let transcript = random_transcript(&mut rng);
-            let pos = random_position(&mut rng, &transcript);
+            let (line, features) = &parsed[rng.below(parsed.len() as u64) as usize];
+            let pos = random_position(&mut rng, features);
             CoordCase {
                 id: i as u64,
-                transcript,
+                transcript_line: (*line).clone(),
                 pos,
             }
         })
         .collect()
 }
 
-fn random_transcript(rng: &mut SplitMix64) -> TranscriptModel {
-    let strand = if rng.boolean() {
-        Strand::Plus
-    } else {
-        Strand::Minus
-    };
-    let n_exons = rng.range_i64(1, 6) as usize;
+fn random_position(rng: &mut SplitMix64, f: &Features) -> i64 {
+    // Exons sorted by genomic start, for boundary/intron placement.
+    let mut sorted = f.exons.clone();
+    sorted.sort_by_key(|e| e.0);
 
-    // Build ascending, non-overlapping exons separated by intron gaps.
-    let mut exons = Vec::with_capacity(n_exons);
-    let mut cursor = rng.range_i64(1_000, 10_000);
-    for _ in 0..n_exons {
-        let exon_len = rng.range_i64(20, 300);
-        let start = cursor;
-        let end = start + exon_len;
-        exons.push(Interval::new(start, end));
-        let intron_gap = rng.range_i64(50, 2_000);
-        cursor = end + intron_gap;
-    }
-
-    // Coding region: a sub-window of the exonic span, leaving room for UTRs.
-    let span = Interval::new(exons[0].start, exons[exons.len() - 1].end);
-    let cds_start = rng.range_i64(span.start, span.start + (span.len() / 3).max(1));
-    let cds_end = rng.range_i64(span.end - (span.len() / 3).max(1), span.end);
-    let cds = if cds_end > cds_start {
-        Interval::new(cds_start, cds_end)
-    } else {
-        Interval::new(span.start, span.end)
-    };
-
-    TranscriptModel { strand, exons, cds }
-}
-
-fn random_position(rng: &mut SplitMix64, tx: &TranscriptModel) -> i64 {
-    let span = tx.span();
-    // Weighted region classes (see module docs).
     match rng.below(6) {
-        // Inside a random exon.
+        // Coding interior of a random exon (1-based positions `start+1..=end`).
         0 | 1 => {
-            let e = &tx.exons[rng.below(tx.exons.len() as u64) as usize];
-            rng.range_i64(e.start, e.end)
+            let (s, e) = sorted[rng.below(sorted.len() as u64) as usize];
+            rng.range_i64(s + 1, e + 1)
         }
-        // Inside an intron (between two exons), if any.
-        2 if tx.exons.len() > 1 => {
-            let i = rng.below((tx.exons.len() - 1) as u64) as usize;
-            rng.range_i64(tx.exons[i].end, tx.exons[i + 1].start)
+        // Intron between two consecutive exons, if any.
+        2 if sorted.len() > 1 => {
+            let k = rng.below((sorted.len() - 1) as u64) as usize;
+            let intron_lo = sorted[k].1 + 1; // first base past this exon (1-based)
+            let intron_hi = sorted[k + 1].0; // last base before next exon (1-based)
+            rng.range_i64(intron_lo, intron_hi + 1)
         }
-        // Exon/intron boundary.
+        // Landmarks: coding start/end and exon boundaries.
         3 => {
-            let e = &tx.exons[rng.below(tx.exons.len() as u64) as usize];
-            if rng.boolean() {
-                e.start
-            } else {
-                e.end - 1
+            let (s, e) = sorted[rng.below(sorted.len() as u64) as usize];
+            match rng.below(4) {
+                0 => f.cds_start_g,
+                1 => f.cds_end_g,
+                2 => s + 1,
+                _ => e,
             }
         }
         // Just outside the transcript span.
         4 => {
             if rng.boolean() {
-                span.start - rng.range_i64(1, 25)
+                f.tstart - rng.range_i64(0, 25)
             } else {
-                span.end + rng.range_i64(0, 25)
+                f.tend + rng.range_i64(1, 25)
             }
         }
-        // Far outside, or interior fallback for single-exon transcripts.
+        // Far outside (also the fallback for single-exon transcripts).
         _ => {
             if rng.boolean() {
-                span.start - rng.range_i64(25, 5_000)
+                f.tstart - rng.range_i64(25, 5_000)
             } else {
-                span.end + rng.range_i64(25, 5_000)
+                f.tend + rng.range_i64(25, 5_000)
             }
         }
     }
+}
+
+/// A small corpus of real transcript lines (from `testdata/transcripts.tsv`)
+/// shared across the crate's unit tests.
+#[cfg(test)]
+pub(crate) fn test_corpus() -> Vec<String> {
+    vec![
+        // OR4F5, + strand, single exon.
+        "NM_001005484.1\tOR4F5\t79501\t+/0.9kb/1/0.9kb/305\t1\t1\t69090\t70008\t1\t69091\t70008\t69090\t70008"
+            .to_string(),
+        // OR4F29, - strand, single exon.
+        "NM_001005221.2\tOR4F29\t729759\t-/0.9kb/1/0.9kb/312\t1\t-1\t450739\t451678\t1\t451678\t450740\t450739\t451678"
+            .to_string(),
+        // SAMD11, + strand, 14 exons.
+        "NM_152486.2\tSAMD11\t148398\t+/16.0kb/14/2.6kb/681\t1\t1\t925739\t944581\t203\t925942\t944153\t925740\t925800\t925921\t926013\t930154\t930336\t931038\t931089\t935771\t935896\t939039\t939129\t939274\t939460\t941143\t941306\t942135\t942251\t942409\t942488\t942558\t943058\t943252\t943377\t943697\t943808\t943907\t944581"
+            .to_string(),
+    ]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const PLUS_1EXON: &str =
+        "NM_001005484.1\tOR4F5\t79501\t+/0.9kb/1/0.9kb/305\t1\t1\t69090\t70008\t1\t69091\t70008\t69090\t70008";
+
+    fn corpus() -> Vec<String> {
+        test_corpus()
+    }
+
+    #[test]
+    fn parses_geometry() {
+        let f = parse_features(PLUS_1EXON).unwrap();
+        assert_eq!(f.strand, 1);
+        assert_eq!(f.tstart, 69090);
+        assert_eq!(f.tend, 70008);
+        assert_eq!(f.exons, vec![(69090, 70008)]);
+        assert!(parse_features("too\tfew\tcols").is_none());
+    }
+
     #[test]
     fn generation_is_deterministic() {
-        let a = generate(123, 500);
-        let b = generate(123, 500);
-        assert_eq!(a, b);
+        let c = corpus();
+        assert_eq!(generate(123, 500, &c), generate(123, 500, &c));
     }
 
     #[test]
     fn different_seeds_differ() {
-        let a = generate(1, 200);
-        let b = generate(2, 200);
-        assert_ne!(a, b);
+        let c = corpus();
+        assert_ne!(generate(1, 200, &c), generate(2, 200, &c));
     }
 
     #[test]
-    fn transcripts_are_well_formed() {
-        for case in generate(99, 1000) {
-            let tx = &case.transcript;
-            assert!(!tx.exons.is_empty());
-            // Exons ascending and non-overlapping.
-            for w in tx.exons.windows(2) {
-                assert!(w[0].end <= w[1].start, "exons overlap: {:?}", tx.exons);
-            }
-            for e in &tx.exons {
-                assert!(!e.is_empty());
-            }
-            assert!(!tx.cds.is_empty());
-        }
+    fn empty_corpus_yields_nothing() {
+        assert!(generate(1, 100, &[]).is_empty());
+        assert!(generate(1, 100, &["bad line".to_string()]).is_empty());
     }
 
     #[test]
     fn tsv_round_trip_shape() {
-        let case = &generate(5, 1)[0];
+        let case = &generate(5, 1, &corpus())[0];
         let line = case.to_tsv();
-        assert_eq!(line.split('\t').count(), 5);
-        assert!(line.starts_with("0\t"));
+        let cols: Vec<&str> = line.split('\t').collect();
+        assert_eq!(cols[0], "0");
+        assert_eq!(cols[1], case.pos.to_string());
+        // id + pos + at least the 13 transcript columns (more for multi-exon).
+        assert!(cols.len() >= 2 + 13);
+        // Columns 2.. rejoin to the original transcript line.
+        assert_eq!(cols[2..].join("\t"), case.transcript_line);
     }
 }

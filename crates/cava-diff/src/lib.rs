@@ -10,6 +10,7 @@
 //! Clean-room note: oracles are external adapter processes; no oracle source or
 //! private-fork data lives in this crate. See `docs/HARNESS.md`.
 
+pub mod baseline;
 pub mod case;
 pub mod oracle;
 pub mod prng;

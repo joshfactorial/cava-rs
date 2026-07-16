@@ -39,7 +39,8 @@ impl Subject for CoreSubject {
         // TODO(P2): replace with the real call once the coordinate core is
         // ported, e.g.:
         //
-        //     let csn = cava_core::transform_to_csn(&_case.transcript, _case.pos);
+        //     let features = cava_diff::case::parse_features(&_case.transcript_line);
+        //     let csn = cava_core::transform_to_csn(features, _case.pos);
         //     Outcome::Value(csn.map(|c| c.to_string()))
         //
         // Until then, report Pending so parity runs are honest.
@@ -66,15 +67,15 @@ impl Subject for StubSubject {
 /// Shared reference used by both the stub subject and the fake oracle so a
 /// `stub`/`fake` self-test yields all matches. This is deliberately *not* a CSN
 /// implementation — it is an arbitrary deterministic function whose only job is
-/// to exercise the comparison and report code paths.
+/// to exercise the comparison and report code paths. It must stay in lockstep
+/// with `oracles/selftest_adapter.py`.
 pub fn reference_stub(case: &CoordCase) -> Option<String> {
-    let span = case.transcript.span();
-    if !span.contains(case.pos) {
-        // Outside the transcript span: model as "no annotation".
+    let f = crate::case::parse_features(&case.transcript_line)?;
+    // 1-based transcript span is `[tstart+1, tend]`.
+    if case.pos < f.tstart + 1 || case.pos > f.tend {
         None
     } else {
-        let offset = case.pos - span.start;
-        Some(format!("stub:{offset}"))
+        Some(format!("stub:{}", case.pos - f.tstart))
     }
 }
 
@@ -84,13 +85,13 @@ mod tests {
 
     #[test]
     fn core_subject_is_pending_until_p2() {
-        let case = &crate::case::generate(1, 1)[0];
+        let case = &crate::case::generate(1, 1, &crate::case::test_corpus())[0];
         assert_eq!(CoreSubject.annotate(case), Outcome::Pending);
     }
 
     #[test]
     fn stub_matches_reference() {
-        for case in crate::case::generate(2, 300) {
+        for case in crate::case::generate(2, 300, &crate::case::test_corpus()) {
             assert_eq!(
                 StubSubject.annotate(&case),
                 Outcome::Value(reference_stub(&case))

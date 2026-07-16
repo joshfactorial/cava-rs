@@ -10,6 +10,7 @@
 //! When an oracle's variable is unset it is reported as unavailable and skipped,
 //! so the harness stays green in CI until the oracles are wired up.
 
+use cava_diff::baseline::{Baseline, DriftBaseline, OracleBaseline, OracleStatus};
 use cava_diff::case;
 use cava_diff::oracle::{FakeOracle, Oracle, OracleResults, ProcessOracle};
 use cava_diff::report::{DriftReport, ParityReport};
@@ -19,6 +20,7 @@ use std::process::ExitCode;
 const DEFAULT_SEED: u64 = 0;
 const DEFAULT_COUNT: usize = 1000;
 const MAX_EXAMPLES: usize = 20;
+const DEFAULT_TRANSCRIPTS: &str = "crates/cava-diff/testdata/transcripts.tsv";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,13 +37,13 @@ fn main() -> ExitCode {
 
 const USAGE: &str = "\
 usage:
-  cava-diff gen [--seed N] [--count N]
+  cava-diff gen [--seed N] [--count N] [--transcripts PATH]
   cava-diff run [--seed N] [--count N] [--oracle sicotteh|rahman|both|fake]
-                [--subject core|stub]
+                [--subject core|stub] [--emit PATH] [--transcripts PATH]
 
 env:
-  CAVA_SICOTTEH_ADAPTER   command driving the primary oracle (sicotteh v2.0.0)
-  CAVA_RAHMAN_ADAPTER     command driving the secondary oracle (Rahman 2018)";
+  CAVA_SICOTTEH_ADAPTER   command driving the primary oracle (sicotteh, v2.0.14 line)
+  CAVA_RAHMAN_ADAPTER     command driving the secondary oracle (Rahman v1.2.3)";
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let (cmd, rest) = args
@@ -60,7 +62,8 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
 
 fn cmd_gen(args: &[String]) -> Result<ExitCode, String> {
     let opts = Opts::parse(args)?;
-    let cases = case::generate(opts.seed, opts.count);
+    let transcripts = load_transcripts(&opts.transcripts)?;
+    let cases = case::generate(opts.seed, opts.count, &transcripts);
     println!("{}", case::CoordCase::TSV_HEADER);
     for c in &cases {
         println!("{}", c.to_tsv());
@@ -68,9 +71,25 @@ fn cmd_gen(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Load transcript DB lines from a file, skipping comments and blank lines.
+fn load_transcripts(path: &str) -> Result<Vec<String>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("failed to read transcripts from {path}: {e}"))?;
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+        .collect();
+    if lines.is_empty() {
+        return Err(format!("no transcript lines found in {path}"));
+    }
+    Ok(lines)
+}
+
 fn cmd_run(args: &[String]) -> Result<ExitCode, String> {
     let opts = Opts::parse(args)?;
-    let cases = case::generate(opts.seed, opts.count);
+    let transcripts = load_transcripts(&opts.transcripts)?;
+    let cases = case::generate(opts.seed, opts.count, &transcripts);
     let subject: Box<dyn Subject> = match opts.subject.as_str() {
         "core" => Box::new(CoreSubject),
         "stub" => Box::new(StubSubject),
@@ -82,8 +101,7 @@ fn cmd_run(args: &[String]) -> Result<ExitCode, String> {
         opts.seed, opts.count, opts.subject, opts.oracle
     );
 
-    // Resolve the requested oracles; unavailable ones are noted and skipped.
-    let mut oracle_outputs: Vec<(String, OracleResults)> = Vec::new();
+    // Resolve the requested oracles; unavailable ones are recorded and skipped.
     let wanted = match opts.oracle.as_str() {
         "fake" => vec![Resolved::Fake],
         "sicotteh" => vec![resolve("sicotteh", "CAVA_SICOTTEH_ADAPTER")],
@@ -99,47 +117,91 @@ fn cmd_run(args: &[String]) -> Result<ExitCode, String> {
         }
     };
 
+    let mut baseline_oracles: Vec<OracleBaseline> = Vec::new();
+    let mut compared: Vec<(String, OracleResults)> = Vec::new();
+    let mut any_mismatch = false;
+
     for r in wanted {
-        match r {
-            Resolved::Fake => {
-                let out = FakeOracle
-                    .annotate_batch(&cases)
-                    .map_err(|e| format!("fake oracle failed: {e}"))?;
-                oracle_outputs.push(("fake".to_string(), out));
-            }
-            Resolved::Available(o) => {
-                let label = o.label().to_string();
-                let out = o
-                    .annotate_batch(&cases)
-                    .map_err(|e| format!("oracle '{label}' failed: {e}"))?;
-                oracle_outputs.push((label, out));
-            }
+        let (label, oracle): (String, Box<dyn Oracle>) = match r {
+            Resolved::Fake => ("fake".to_string(), Box::new(FakeOracle)),
+            Resolved::Available(o) => (o.label().to_string(), Box::new(o)),
             Resolved::Unavailable { label, var } => {
                 println!("oracle '{label}' unavailable (set {var}); skipping");
+                baseline_oracles.push(OracleBaseline {
+                    label,
+                    status: OracleStatus::Unavailable,
+                });
+                continue;
             }
-        }
-    }
-
-    if oracle_outputs.is_empty() {
-        println!("no oracles available — nothing compared (this is not a failure)");
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    // Parity: subject vs each available oracle.
-    let mut any_mismatch = false;
-    for (label, out) in &oracle_outputs {
-        let report = ParityReport::build(subject.as_ref(), label, &cases, out);
+        };
+        let out = oracle
+            .annotate_batch(&cases)
+            .map_err(|e| format!("oracle '{label}' failed: {e}"))?;
+        let report = ParityReport::build(subject.as_ref(), &label, &cases, &out);
         print!("{}", report.render(MAX_EXAMPLES));
         any_mismatch |= report.has_unexplained_mismatch();
+        baseline_oracles.push(OracleBaseline {
+            label: label.clone(),
+            status: OracleStatus::Compared {
+                total: report.total,
+                matched: report.matched,
+                mismatched: report.mismatched,
+                pending: report.pending,
+            },
+        });
+        compared.push((label, out));
+    }
+
+    if compared.is_empty() {
+        println!("no oracles available — nothing compared (this is not a failure)");
     }
 
     // Drift: primary vs secondary, when both real oracles ran.
-    if let (Some(p), Some(s)) = (
-        oracle_outputs.iter().find(|(l, _)| l == "sicotteh"),
-        oracle_outputs.iter().find(|(l, _)| l == "rahman"),
+    let drift_baseline = match (
+        compared.iter().find(|(l, _)| l == "sicotteh"),
+        compared.iter().find(|(l, _)| l == "rahman"),
     ) {
-        let drift = DriftReport::build(&p.0, &s.0, &cases, &p.1, &s.1);
-        print!("{}", drift.render(MAX_EXAMPLES));
+        (Some(p), Some(s)) => {
+            let drift = DriftReport::build(&p.0, &s.0, &cases, &p.1, &s.1);
+            print!("{}", drift.render(MAX_EXAMPLES));
+            if let Some(path) = &opts.emit_drift {
+                let mut tsv = String::from("case\tsicotteh\trahman\n");
+                for d in &drift.diverged {
+                    tsv.push_str(&format!(
+                        "{}\t{}\t{}\n",
+                        d.case,
+                        d.primary.as_deref().unwrap_or(""),
+                        d.secondary.as_deref().unwrap_or("")
+                    ));
+                }
+                std::fs::write(path, tsv)
+                    .map_err(|e| format!("failed to write drift to {path}: {e}"))?;
+                println!("recorded {} drift records -> {path}", drift.diverged.len());
+            }
+            Some(DriftBaseline {
+                primary: drift.primary,
+                secondary: drift.secondary,
+                total: drift.total,
+                agreed: drift.agreed,
+                diverged: drift.diverged.len(),
+            })
+        }
+        _ => None,
+    };
+
+    // Record the baseline (this is what the CI differential job archives).
+    let baseline = Baseline {
+        seed: opts.seed,
+        count: opts.count,
+        subject: opts.subject.clone(),
+        oracle_arg: opts.oracle.clone(),
+        oracles: baseline_oracles,
+        drift: drift_baseline,
+    };
+    if let Some(path) = &opts.emit {
+        std::fs::write(path, baseline.to_json())
+            .map_err(|e| format!("failed to write baseline to {path}: {e}"))?;
+        println!("recorded baseline -> {path}");
     }
 
     Ok(if any_mismatch {
@@ -170,6 +232,9 @@ struct Opts {
     count: usize,
     oracle: String,
     subject: String,
+    emit: Option<String>,
+    emit_drift: Option<String>,
+    transcripts: String,
 }
 
 impl Opts {
@@ -179,6 +244,9 @@ impl Opts {
             count: DEFAULT_COUNT,
             oracle: "both".to_string(),
             subject: "core".to_string(),
+            emit: None,
+            emit_drift: None,
+            transcripts: DEFAULT_TRANSCRIPTS.to_string(),
         };
         let mut it = args.iter();
         while let Some(flag) = it.next() {
@@ -192,6 +260,9 @@ impl Opts {
                 "--count" => opts.count = value()?.parse().map_err(|_| "invalid --count")?,
                 "--oracle" => opts.oracle = value()?,
                 "--subject" => opts.subject = value()?,
+                "--emit" => opts.emit = Some(value()?),
+                "--emit-drift" => opts.emit_drift = Some(value()?),
+                "--transcripts" => opts.transcripts = value()?,
                 other => return Err(format!("unexpected argument {other:?}")),
             }
         }

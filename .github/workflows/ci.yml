@@ -70,9 +70,44 @@ jobs:
         env:
           CAVA_SICOTTEH_ADAPTER: "python3 oracles/selftest_adapter.py"
         run: cargo run -p cava-diff -- run --subject stub --oracle sicotteh --count 5000
-      # TODO(P1): once the real oracle adapters are wired and the P2 subject
-      # lands, replace the self-tests above with the real parity gate, e.g.:
-      #   env:
-      #     CAVA_SICOTTEH_ADAPTER: "python3 oracles/sicotteh_adapter.py"
-      #     CAVA_RAHMAN_ADAPTER:   "python3 oracles/rahman_adapter.py"
-      #   run: cargo run -p cava-diff -- run --oracle both --count 50000
+
+  baseline:
+    name: differential baseline (real oracles)
+    runs-on: ubuntu-latest
+    # NOTE: first-run validation pending — clones both public CAVA oracles at
+    # pinned commits and regenerates the committed baseline. sicotteh is Python 3;
+    # Rahman is Python 2 (via conda). Both adapters import only stdlib, so no pip
+    # installs are needed. Regenerates against the committed testdata corpus and
+    # fails if the result drifts from the committed baseline.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: clone sicotteh oracle (pinned, Python 3)
+        run: |
+          git clone --filter=blob:none https://github.com/sicotteh/CAVA sicotteh-cava
+          git -C sicotteh-cava checkout c585af4a52150e0e5974fe8422b40c598963513d
+      - name: clone Rahman oracle (pinned, Python 2)
+        run: |
+          git clone --filter=blob:none https://github.com/RahmanTeam/CAVA rahman-cava
+          git -C rahman-cava checkout 113fbc26c138b0ffefdfbcb79bd3512e8d1e56e0
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          python-version: "2.7"
+          activate-environment: cava-py2
+          auto-activate-base: false
+      - name: regenerate baseline and verify it matches the committed one
+        shell: bash -l {0}
+        env:
+          CAVA_SICOTTEH_REPO: ${{ github.workspace }}/sicotteh-cava
+          CAVA_RAHMAN_REPO: ${{ github.workspace }}/rahman-cava
+        run: |
+          # sicotteh runs under system Python 3; Rahman under the conda py2 env.
+          export CAVA_SICOTTEH_ADAPTER="/usr/bin/python3 oracles/sicotteh_adapter.py"
+          export CAVA_RAHMAN_ADAPTER="python oracles/rahman_adapter.py"
+          python --version   # should be Python 2.7 (Rahman)
+          cargo run -q -p cava-diff -- run --subject core --oracle both --seed 0 --count 5000 \
+            --emit /tmp/parity.json --emit-drift /tmp/drift.tsv
+          diff crates/cava-diff/baseline/parity-baseline.json /tmp/parity.json
+          diff crates/cava-diff/baseline/drift-sicotteh-vs-rahman.tsv /tmp/drift.tsv
+          echo "baseline reproduced and verified against committed golden files"
